@@ -8,6 +8,7 @@ A Home Assistant Lovelace card that recreates Todoist's **Today** view. It shows
 - Checkboxes are colored by priority (P1 red, P2 orange, P3 blue, P4 gray), and completing a task fades it out immediately.
 - An inline **+ Add task** row creates tasks due today, with an optional time.
 - It works in light and dark themes and has a visual editor.
+- With an optional Todoist token, it hides tasks assigned to other people and shows real priority colors and recurrence icons.
 
 ## Requirements
 
@@ -46,6 +47,8 @@ show_add_task: true         # Show the inline "+ Add task" row
 default_add_entity: ""      # List that new tasks go to by default (defaults to Inbox)
 compact: false              # Tighter rows for dense dashboards
 refresh_interval: 60        # Seconds between background refreshes (min 10)
+todoist_token: ""           # Optional. See "Hiding tasks assigned to others" below
+hide_others_tasks: true     # With a token: hide tasks assigned to someone else
 ```
 
 | Option | Default | Description |
@@ -60,6 +63,8 @@ refresh_interval: 60        # Seconds between background refreshes (min 10)
 | `default_add_entity` | Inbox | List that the quick-add selects by default. |
 | `compact` | `false` | Use denser row padding. |
 | `refresh_interval` | `60` | Polling interval in seconds. |
+| `todoist_token` | none | Optional Todoist API token. Used only to read task details that Home Assistant doesn't pass through. |
+| `hide_others_tasks` | `true` | When a token is set, hide tasks assigned to another collaborator. |
 
 ### Examples
 
@@ -80,6 +85,30 @@ exclude_entities:
   - todo.groceries
 ```
 
+## Hiding tasks assigned to others (optional token)
+
+Home Assistant's Todoist integration doesn't pass through who a task is assigned to, or its priority or recurrence. In shared projects, the card therefore shows every task, including tasks assigned to other people. To fix that, give the card your Todoist API token:
+
+1. In Todoist, open **Settings → Integrations → Developer** and copy your **API token**.
+2. Add it to the card:
+
+   ```yaml
+   type: custom:todoist-today-card
+   todoist_token: 0123456789abcdef0123456789abcdef01234567
+   ```
+
+With a token, the card reads your task list directly from Todoist's API (`GET /api/v1/tasks`, read-only), on the same refresh interval. It then:
+
+- hides tasks assigned to someone else (unassigned tasks and tasks assigned to you are still shown),
+- colors checkboxes by the task's real priority,
+- shows ↻ on recurring tasks.
+
+Completing, adding and rescheduling tasks still go through Home Assistant.
+
+> **Security note:** Lovelace stores card settings in plain text and doesn't support `!secret`. Anyone who can open this dashboard's editor or raw configuration can read the token, and the token gives full access to your Todoist account. Only use it on dashboards that people you trust can edit.
+
+If the token is wrong or Todoist can't be reached, the card shows a small error and falls back to showing every task.
+
 ## How it works
 
 - **Discovery:** the card reads the entity registry for enabled `todo.*` entities on the `todoist` platform. If the registry can't be read (for example, for non-admin users), it falls back to every `todo.*` entity.
@@ -90,10 +119,14 @@ exclude_entities:
 
 ## Known limitations
 
-These come from Home Assistant's `todo` API rather than from the card:
+Without `todoist_token`, the card is limited by what Home Assistant's `todo` API exposes:
 
-- **Priority:** Home Assistant's to-do items currently don't include Todoist priority. The card shows a priority color when the item has a `priority` field (Todoist scale 4 = P1) or a label such as `p1` or `p2`. Otherwise every task shows the gray P4 ring.
-- **Recurrence icon:** the `todo` API doesn't expose recurrence either, so the ↻ icon only appears if a future Home Assistant version adds that data. Completing a recurring task still works: Todoist moves it to its next date.
+- **Assignees:** tasks assigned to other people in shared projects are shown.
+- **Priority:** every task shows the gray P4 ring.
+- **Recurrence icon:** it isn't shown. Completing a recurring task still works: Todoist moves it to its next date.
+
+Always:
+
 - **Sync delay:** changes made in the Todoist app appear after the integration's next poll, which is about once a minute.
 
 ## Troubleshooting
@@ -102,4 +135,5 @@ These come from Home Assistant's `todo` API rather than from the card:
 - **"No Todoist lists found"**: check that the Todoist integration is set up and that its `todo.*` entities are enabled. If you aren't an admin, set `entities:` to a list of entity IDs.
 - **Non-Todoist lists such as the Shopping List appear**: registry lookup failed and the card fell back to every `todo.*` entity. Use `entities:` or `exclude_entities:`.
 - **"Couldn't load: todo.xyz"**: that list returned an error. Check **Settings → System → Logs** for Todoist errors.
+- **Other people's tasks still show:** set `todoist_token`. A task created in the last few seconds may show briefly before the next lookup.
 - **Tasks land in the wrong project**: set `default_add_entity: todo.<your_inbox>`.

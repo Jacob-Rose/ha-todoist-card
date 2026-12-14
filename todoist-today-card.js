@@ -6,7 +6,7 @@
  * https://github.com/Jacob-Rose/ha-todoist-card
  */
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.1.0";
 
 const PRIORITY_COLORS = {
   1: "#d1453b",
@@ -28,7 +28,11 @@ const DEFAULT_CONFIG = {
   default_add_entity: "",
   compact: false,
   refresh_interval: 60,
+  todoist_token: "",
+  hide_others_tasks: true,
 };
+
+const TODOIST_API = "https://api.todoist.com/api/v1";
 
 // ---------------------------------------------------------------------------
 // Pure helpers (date handling, priority, sorting)
@@ -275,6 +279,13 @@ class TodoistTodayCard extends HTMLElement {
     this._busy = false;
     this._toast = "";
     this._built = false;
+    // Optional Todoist API enrichment (assignee, priority, recurrence)
+    this._meta = null; // Map task id -> { responsible_uid, priority, labels, recurring }
+    this._metaAt = 0;
+    this._metaPromise = null;
+    this._myUid = null;
+    this._todoistError = "";
+    this._token = "";
   }
 
   // ----- Lovelace API -----
@@ -303,6 +314,14 @@ class TodoistTodayCard extends HTMLElement {
     this._config = { ...DEFAULT_CONFIG, ...config, entities };
     this._config.exclude_entities = [].concat(this._config.exclude_entities || []);
     this._config.refresh_interval = Math.max(10, Number(this._config.refresh_interval) || 60);
+    const token = String(this._config.todoist_token || "").trim();
+    if (token !== this._token) {
+      this._token = token;
+      this._meta = null;
+      this._metaAt = 0;
+      this._myUid = null;
+      this._todoistError = "";
+    }
     this._discovered = false;
     this._stateSig = "";
     this._built = false;
@@ -403,6 +422,7 @@ class TodoistTodayCard extends HTMLElement {
     try {
       const hass = this._hass;
       const errors = {};
+      const metaSync = this._syncTodoist();
       const results = await Promise.all(
         this._entities.map(async (entityId) => {
           const st = hass.states[entityId];
@@ -434,6 +454,12 @@ class TodoistTodayCard extends HTMLElement {
       );
       this._items = results.flat();
       this._errors = errors;
+      await metaSync;
+      // A task we have no Todoist data for yet (just created, or reassigned) could be
+      // someone else's: refresh the lookup before showing it.
+      if (this._meta && this._items.some((it) => it.uid && !this._meta.has(String(it.uid)))) {
+        await this._syncTodoist(10000);
+      }
       this._loaded = true;
       this._renderList();
     } finally {
@@ -445,10 +471,83 @@ class TodoistTodayCard extends HTMLElement {
     }
   }
 
+  /**
+   * Pull task metadata HA doesn't expose (assignee, priority, recurrence) straight
+   * from the Todoist API. Only runs when `todoist_token` is set. `minAge` throttles calls.
+   */
+  _syncTodoist(minAge = 15000) {
+    if (!this._token) return Promise.resolve();
+    if (this._metaPromise) return this._metaPromise;
+    if (this._metaAt && Date.now() - this._metaAt < minAge) return Promise.resolve();
+    const token = this._token;
+    const get = async (path) => {
+      const res = await fetch(`${TODOIST_API}${path}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401 || res.status === 403) throw new Error("Todoist token was rejected");
+      if (!res.ok) throw new Error(`Todoist API error ${res.status}`);
+      return res.json();
+    };
+    this._metaPromise = (async () => {
+      try {
+        if (!this._myUid) this._myUid = String((await get("/user")).id);
+        const meta = new Map();
+        let cursor = null;
+        for (let page = 0; page < 50; page++) {
+          const q = new URLSearchParams({ limit: "200" });
+          if (cursor) q.set("cursor", cursor);
+          const data = await get(`/tasks?${q}`);
+          for (const t of data.results || []) {
+            meta.set(String(t.id), {
+              responsible_uid: t.responsible_uid ? String(t.responsible_uid) : null,
+              priority: t.priority,
+              labels: t.labels || [],
+              recurring: Boolean(t.due?.is_recurring),
+            });
+          }
+          cursor = data.next_cursor;
+          if (!cursor) break;
+        }
+        if (token !== this._token) return; // config changed mid-flight
+        this._meta = meta;
+        this._todoistError = "";
+      } catch (err) {
+        if (token !== this._token) return;
+        this._todoistError = err?.message || String(err);
+        console.warn("todoist-today-card: Todoist API lookup failed", err);
+      } finally {
+        this._metaAt = Date.now();
+        this._metaPromise = null;
+      }
+    })();
+    return this._metaPromise;
+  }
+
+  /** Apply Todoist API metadata: drop tasks assigned to others, fill in priority/recurrence. */
+  _enrich(items) {
+    if (!this._meta) return items;
+    const hideOthers = this._config.hide_others_tasks !== false;
+    const out = [];
+    for (const it of items) {
+      const m = it.uid != null ? this._meta.get(String(it.uid)) : undefined;
+      if (!m) {
+        out.push(it);
+        continue;
+      }
+      if (hideOthers && m.responsible_uid && m.responsible_uid !== this._myUid) continue;
+      out.push({
+        ...it,
+        _priority: getPriority({ priority: m.priority, labels: m.labels }),
+        _recurring: m.recurring || it._recurring,
+      });
+    }
+    return out;
+  }
+
   _groups() {
     const now = Date.now();
     for (const [k, exp] of this._hidden) if (exp < now) this._hidden.delete(k);
-    const items = this._items.filter((it) => !this._hidden.has(it._key));
+    const items = this._enrich(this._items).filter((it) => !this._hidden.has(it._key));
     const g = groupAndSort(items, new Date());
     if (!this._config.include_overdue) g.overdue = [];
     return g;
@@ -663,6 +762,9 @@ class TodoistTodayCard extends HTMLElement {
           </section>`;
       }
     }
+    if (this._todoistError) {
+      html += `<div class="error">${escapeHtml(this._todoistError)}. Tasks assigned to others aren't being filtered.</div>`;
+    }
     if (errorIds.length) {
       html += `<div class="error">Couldn't load: ${errorIds.map(escapeHtml).join(", ")}</div>`;
     }
@@ -757,6 +859,8 @@ const EDITOR_LABELS = {
   show_add_task: "Show “Add task” button",
   compact: "Compact rows",
   refresh_interval: "Refresh interval",
+  todoist_token: "Todoist API token (optional: hides tasks assigned to others, adds priority colors)",
+  hide_others_tasks: "Hide tasks assigned to others",
 };
 
 const EDITOR_SCHEMA = [
@@ -785,6 +889,8 @@ const EDITOR_SCHEMA = [
     name: "refresh_interval",
     selector: { number: { min: 10, max: 3600, step: 5, mode: "box", unit_of_measurement: "s" } },
   },
+  { name: "todoist_token", selector: { text: { type: "password" } } },
+  { name: "hide_others_tasks", selector: { boolean: {} } },
 ];
 
 class TodoistTodayCardEditor extends HTMLElement {
@@ -847,6 +953,7 @@ class TodoistTodayCardEditor extends HTMLElement {
     config.entities = Array.isArray(value.entities) && value.entities.length ? value.entities : "auto";
     if (!config.exclude_entities?.length) delete config.exclude_entities;
     if (!config.default_add_entity) delete config.default_add_entity;
+    if (!config.todoist_token) delete config.todoist_token;
     // Drop keys equal to defaults to keep YAML tidy
     for (const k of Object.keys(DEFAULT_CONFIG)) {
       if (k === "title" || k === "entities") continue;
