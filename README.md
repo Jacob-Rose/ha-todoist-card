@@ -38,6 +38,7 @@ Add the card from the card picker (search for "Todoist Today"), or use YAML:
 ```yaml
 type: custom:todoist-today-card
 title: Today
+show_title: true            # Show the title header (and task count)
 entities: auto              # 'auto' = all enabled Todoist lists, or a list of todo.* entity IDs
 exclude_entities: []        # todo.* lists to hide (applies to auto-discovery too)
 include_overdue: true       # Show the Overdue section above Today
@@ -46,6 +47,7 @@ show_description: true      # Show the first line of a task's description
 show_add_task: true         # Show the inline "+ Add task" row
 default_add_entity: ""      # List that new tasks go to by default (defaults to Inbox)
 compact: false              # Tighter rows for dense dashboards
+max_height: ""              # e.g. 400px or 50vh; the task list scrolls past this
 refresh_interval: 60        # Seconds between background refreshes (min 10)
 todoist_rest_command: ""    # Optional, recommended. See "Hiding tasks assigned to others" below
 todoist_token: ""           # Optional alternative (token visible in dashboard config)
@@ -54,7 +56,8 @@ hide_others_tasks: true     # With a token: hide tasks assigned to someone else
 
 | Option | Default | Description |
 |---|---|---|
-| `title` | `Today` | Card header. Set it to `""` to hide the header. |
+| `title` | `Today` | Card header text. |
+| `show_title` | `true` | Show the header (title and task count). `title: ""` also hides it. |
 | `entities` | `auto` | `auto`, or a list of `todo.*` entity IDs. |
 | `exclude_entities` | `[]` | Lists to leave out. |
 | `include_overdue` | `true` | Show overdue tasks. |
@@ -63,6 +66,7 @@ hide_others_tasks: true     # With a token: hide tasks assigned to someone else
 | `show_add_task` | `true` | Show the quick-add row. |
 | `default_add_entity` | Inbox | List that the quick-add selects by default. |
 | `compact` | `false` | Use denser row padding. |
+| `max_height` | none | Cap the task list's height (`400`, `400px`, `50vh`, …); it scrolls when there are more tasks. In a Sections dashboard you can also resize the card in its Layout tab: the list fills the height you set and scrolls. |
 | `refresh_interval` | `60` | Polling interval in seconds. |
 | `todoist_rest_command` | none | Name of a `rest_command` that calls the Todoist API, so the token stays on the server (recommended). Takes priority over `todoist_token`. |
 | `todoist_token` | none | Todoist API token used directly from the browser. Simpler, but visible in the dashboard config. |

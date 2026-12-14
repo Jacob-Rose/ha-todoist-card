@@ -6,7 +6,7 @@
  * https://github.com/Jacob-Rose/ha-todoist-card
  */
 
-const CARD_VERSION = "1.2.0";
+const CARD_VERSION = "1.3.0";
 
 const PRIORITY_COLORS = {
   1: "#d1453b",
@@ -19,6 +19,7 @@ const TODAY_COLOR = "#058527";
 
 const DEFAULT_CONFIG = {
   title: "Today",
+  show_title: true,
   entities: "auto",
   exclude_entities: [],
   include_overdue: true,
@@ -27,6 +28,7 @@ const DEFAULT_CONFIG = {
   show_add_task: true,
   default_add_entity: "",
   compact: false,
+  max_height: "",
   refresh_interval: 60,
   todoist_rest_command: "",
   todoist_token: "",
@@ -137,6 +139,14 @@ const escapeHtml = (s) =>
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
   );
 
+/** Turn a max_height value into a CSS length: 400 -> "400px", "50vh" stays, empty/0 -> "". */
+export function normalizeHeight(v) {
+  if (v === undefined || v === null) return "";
+  const s = String(v).trim();
+  if (!s || s === "0" || s === "none") return "";
+  return /^\d+(\.\d+)?$/.test(s) ? `${s}px` : s;
+}
+
 const fmtTime = (d, locale) =>
   d.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" });
 
@@ -173,10 +183,20 @@ const ICONS = {
 // ---------------------------------------------------------------------------
 
 const STYLES = `
-  :host { display: block; }
-  ha-card { overflow: hidden; }
-  .wrap { padding: 16px 16px 8px; }
+  :host { display: block; height: 100%; }
+  /* Fill the height the dashboard gives us (Sections view row sizing); the task list
+     takes whatever is left after the header and "Add task", and scrolls. */
+  ha-card { overflow: hidden; height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
+  .wrap { padding: 16px 16px 8px; flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
   .compact .wrap { padding: 12px 12px 4px; }
+  header, .adder { flex: none; }
+  .list { flex: 0 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+    scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb-color, var(--divider-color)) transparent; }
+  .list::-webkit-scrollbar { width: 6px; }
+  .list::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb-color, var(--divider-color)); border-radius: 3px; }
+  .list > section:first-child { margin-top: 0; }
+  .list .sec-head { position: sticky; top: 0; z-index: 1;
+    background: var(--ha-card-background, var(--card-background-color, #fff)); }
   header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; }
   header h1 { margin: 0; font-size: 1.4em; font-weight: 700; color: var(--primary-text-color); }
   header .count { color: var(--secondary-text-color); font-size: 0.85em; display: inline-flex; align-items: center; gap: 4px; }
@@ -327,6 +347,7 @@ class TodoistTodayCard extends HTMLElement {
       this._myUid = null;
       this._todoistError = "";
     }
+    this._config.max_height = normalizeHeight(this._config.max_height);
     this._discovered = false;
     this._stateSig = "";
     this._built = false;
@@ -344,7 +365,7 @@ class TodoistTodayCard extends HTMLElement {
   }
 
   getGridOptions() {
-    return { columns: 12, min_columns: 4, rows: "auto" };
+    return { columns: 12, min_columns: 4, rows: "auto", min_rows: 2 };
   }
 
   connectedCallback() {
@@ -708,8 +729,8 @@ class TodoistTodayCard extends HTMLElement {
       <style>${STYLES}</style>
       <ha-card class="${c.compact ? "compact" : ""}">
         <div class="wrap">
-          ${c.title ? `<header><h1>${escapeHtml(c.title)}</h1><span class="count"></span></header>` : ""}
-          <div class="list"><div class="status">Loading tasks…</div></div>
+          ${c.title && c.show_title !== false ? `<header><h1>${escapeHtml(c.title)}</h1><span class="count"></span></header>` : ""}
+          <div class="list"${c.max_height ? ` style="max-height:${escapeHtml(c.max_height)}"` : ""}><div class="status">Loading tasks…</div></div>
           <div class="adder"></div>
         </div>
       </ha-card>`;
@@ -808,7 +829,9 @@ class TodoistTodayCard extends HTMLElement {
     if (errorIds.length) {
       html += `<div class="error">Couldn't load: ${errorIds.map(escapeHtml).join(", ")}</div>`;
     }
+    const scroll = list.scrollTop;
     list.innerHTML = html;
+    list.scrollTop = scroll;
     this._renderAdderOptions();
   }
 
@@ -890,6 +913,7 @@ class TodoistTodayCard extends HTMLElement {
 
 const EDITOR_LABELS = {
   title: "Title",
+  show_title: "Show title",
   entities: "Todoist lists (leave empty to discover all automatically)",
   exclude_entities: "Exclude lists",
   default_add_entity: "Default list for new tasks (defaults to Inbox)",
@@ -898,6 +922,7 @@ const EDITOR_LABELS = {
   show_description: "Show task description",
   show_add_task: "Show “Add task” button",
   compact: "Compact rows",
+  max_height: "Max list height (e.g. 400px or 50vh; scrolls past this, empty = no limit)",
   refresh_interval: "Refresh interval",
   todoist_rest_command: "rest_command name for Todoist (recommended: keeps the token on the server)",
   todoist_token: "Todoist API token (simpler but visible in dashboard config)",
@@ -919,6 +944,7 @@ const EDITOR_SCHEMA = [
     type: "grid",
     name: "",
     schema: [
+      { name: "show_title", selector: { boolean: {} } },
       { name: "include_overdue", selector: { boolean: {} } },
       { name: "show_project_tag", selector: { boolean: {} } },
       { name: "show_description", selector: { boolean: {} } },
@@ -926,6 +952,7 @@ const EDITOR_SCHEMA = [
       { name: "compact", selector: { boolean: {} } },
     ],
   },
+  { name: "max_height", selector: { text: {} } },
   {
     name: "refresh_interval",
     selector: { number: { min: 10, max: 3600, step: 5, mode: "box", unit_of_measurement: "s" } },
@@ -997,6 +1024,7 @@ class TodoistTodayCardEditor extends HTMLElement {
     if (!config.default_add_entity) delete config.default_add_entity;
     if (!config.todoist_token) delete config.todoist_token;
     if (!config.todoist_rest_command) delete config.todoist_rest_command;
+    if (!config.max_height) delete config.max_height;
     // Drop keys equal to defaults to keep YAML tidy
     for (const k of Object.keys(DEFAULT_CONFIG)) {
       if (k === "title" || k === "entities") continue;
