@@ -1,0 +1,105 @@
+# Todoist Today Card
+
+A Home Assistant Lovelace card that recreates Todoist's **Today** view. It shows overdue tasks and today's tasks from all of your Todoist projects in one list, using Home Assistant's built-in Todoist integration.
+
+- You don't need an API token, REST sensors or YAML templates. It reads from the native `todo.*` entities.
+- It finds every Todoist list automatically. You can also choose which lists to include or exclude.
+- An **Overdue** section has a one-click **Reschedule** to today, followed by a **Today** section.
+- Checkboxes are colored by priority (P1 red, P2 orange, P3 blue, P4 gray), and completing a task fades it out immediately.
+- An inline **+ Add task** row creates tasks due today, with an optional time.
+- It works in light and dark themes and has a visual editor.
+
+## Requirements
+
+- The official [Todoist integration](https://www.home-assistant.io/integrations/todoist/) is set up. It creates one `todo.*` entity per Todoist project.
+- Home Assistant 2024.1 or newer.
+
+## Installation
+
+### HACS (custom repository)
+
+1. Open **HACS → ⋮ (top right) → Custom repositories**.
+2. Add `https://github.com/Jacob-Rose/ha-todoist-card` with the category **Dashboard** (called "Lovelace" in older HACS versions).
+3. Search for **Todoist Today Card**, install it, and reload your browser when asked.
+
+### Manual
+
+1. Copy `todoist-today-card.js` to `/config/www/todoist-today-card.js`.
+2. Go to **Settings → Dashboards → ⋮ → Resources → Add resource**:
+   - URL: `/local/todoist-today-card.js`
+   - Type: **JavaScript module**
+3. Hard-refresh your browser.
+
+## Configuration
+
+Add the card from the card picker (search for "Todoist Today"), or use YAML:
+
+```yaml
+type: custom:todoist-today-card
+title: Today
+entities: auto              # 'auto' = all enabled Todoist lists, or a list of todo.* entity IDs
+exclude_entities: []        # todo.* lists to hide (applies to auto-discovery too)
+include_overdue: true       # Show the Overdue section above Today
+show_project_tag: true      # Show "# Project" on the right of each row
+show_description: true      # Show the first line of a task's description
+show_add_task: true         # Show the inline "+ Add task" row
+default_add_entity: ""      # List that new tasks go to by default (defaults to Inbox)
+compact: false              # Tighter rows for dense dashboards
+refresh_interval: 60        # Seconds between background refreshes (min 10)
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `title` | `Today` | Card header. Set it to `""` to hide the header. |
+| `entities` | `auto` | `auto`, or a list of `todo.*` entity IDs. |
+| `exclude_entities` | `[]` | Lists to leave out. |
+| `include_overdue` | `true` | Show overdue tasks. |
+| `show_project_tag` | `true` | Show the project name on each row. |
+| `show_description` | `true` | Show the description line under the title. |
+| `show_add_task` | `true` | Show the quick-add row. |
+| `default_add_entity` | Inbox | List that the quick-add selects by default. |
+| `compact` | `false` | Use denser row padding. |
+| `refresh_interval` | `60` | Polling interval in seconds. |
+
+### Examples
+
+Only show two projects:
+
+```yaml
+type: custom:todoist-today-card
+entities:
+  - todo.inbox
+  - todo.work
+```
+
+Show everything except one project:
+
+```yaml
+type: custom:todoist-today-card
+exclude_entities:
+  - todo.groceries
+```
+
+## How it works
+
+- **Discovery:** the card reads the entity registry for enabled `todo.*` entities on the `todoist` platform. If the registry can't be read (for example, for non-admin users), it falls back to every `todo.*` entity.
+- **Fetching:** the card calls `todo/item/list` once per list and keeps only incomplete items that are due today or earlier. If one list fails, the others still load.
+- **Refreshing:** the card reloads when a tracked list's state changes, every `refresh_interval` seconds, and right after you complete, add or reschedule a task.
+- **Sorting:** overdue tasks run oldest first. Today's tasks with a time come first in time order, followed by all-day tasks sorted by priority.
+- **Dates:** "today" is based on the browser's local timezone.
+
+## Known limitations
+
+These come from Home Assistant's `todo` API rather than from the card:
+
+- **Priority:** Home Assistant's to-do items currently don't include Todoist priority. The card shows a priority color when the item has a `priority` field (Todoist scale 4 = P1) or a label such as `p1` or `p2`. Otherwise every task shows the gray P4 ring.
+- **Recurrence icon:** the `todo` API doesn't expose recurrence either, so the ↻ icon only appears if a future Home Assistant version adds that data. Completing a recurring task still works: Todoist moves it to its next date.
+- **Sync delay:** changes made in the Todoist app appear after the integration's next poll, which is about once a minute.
+
+## Troubleshooting
+
+- **"Custom element doesn't exist: todoist-today-card"**: the resource isn't loaded. Check that it is registered as a **JavaScript module**, then hard-refresh or clear the browser cache. On the companion app, clear the frontend cache.
+- **"No Todoist lists found"**: check that the Todoist integration is set up and that its `todo.*` entities are enabled. If you aren't an admin, set `entities:` to a list of entity IDs.
+- **Non-Todoist lists such as the Shopping List appear**: registry lookup failed and the card fell back to every `todo.*` entity. Use `entities:` or `exclude_entities:`.
+- **"Couldn't load: todo.xyz"**: that list returned an error. Check **Settings → System → Logs** for Todoist errors.
+- **Tasks land in the wrong project**: set `default_add_entity: todo.<your_inbox>`.
