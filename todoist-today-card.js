@@ -6,7 +6,7 @@
  * https://github.com/Jacob-Rose/ha-todoist-card
  */
 
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.2.0";
 
 const PRIORITY_COLORS = {
   1: "#d1453b",
@@ -28,6 +28,7 @@ const DEFAULT_CONFIG = {
   default_add_entity: "",
   compact: false,
   refresh_interval: 60,
+  todoist_rest_command: "",
   todoist_token: "",
   hide_others_tasks: true,
 };
@@ -314,9 +315,13 @@ class TodoistTodayCard extends HTMLElement {
     this._config = { ...DEFAULT_CONFIG, ...config, entities };
     this._config.exclude_entities = [].concat(this._config.exclude_entities || []);
     this._config.refresh_interval = Math.max(10, Number(this._config.refresh_interval) || 60);
+    // rest_command (token kept server-side) takes precedence over a token in the card config
+    const restCmd = String(this._config.todoist_rest_command || "").trim().replace(/^rest_command\./, "");
     const token = String(this._config.todoist_token || "").trim();
-    if (token !== this._token) {
-      this._token = token;
+    this._restCmd = restCmd;
+    const source = restCmd ? `cmd:${restCmd}` : token ? `tok:${token}` : "";
+    if (source !== this._token) {
+      this._token = source;
       this._meta = null;
       this._metaAt = 0;
       this._myUid = null;
@@ -480,23 +485,16 @@ class TodoistTodayCard extends HTMLElement {
     if (this._metaPromise) return this._metaPromise;
     if (this._metaAt && Date.now() - this._metaAt < minAge) return Promise.resolve();
     const token = this._token;
-    const get = async (path) => {
-      const res = await fetch(`${TODOIST_API}${path}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401 || res.status === 403) throw new Error("Todoist token was rejected");
-      if (!res.ok) throw new Error(`Todoist API error ${res.status}`);
-      return res.json();
-    };
+    const get = (path) => this._todoistGet(path);
     this._metaPromise = (async () => {
       try {
-        if (!this._myUid) this._myUid = String((await get("/user")).id);
+        if (!this._myUid) this._myUid = String((await get("user")).id);
         const meta = new Map();
         let cursor = null;
         for (let page = 0; page < 50; page++) {
           const q = new URLSearchParams({ limit: "200" });
           if (cursor) q.set("cursor", cursor);
-          const data = await get(`/tasks?${q}`);
+          const data = await get(`tasks?${q}`);
           for (const t of data.results || []) {
             meta.set(String(t.id), {
               responsible_uid: t.responsible_uid ? String(t.responsible_uid) : null,
@@ -521,6 +519,48 @@ class TodoistTodayCard extends HTMLElement {
       }
     })();
     return this._metaPromise;
+  }
+
+  /**
+   * GET a Todoist API v1 path (e.g. "user", "tasks?limit=200"). Goes through the
+   * configured rest_command when set, so the token stays on the HA server; otherwise
+   * calls Todoist directly from the browser with `todoist_token`.
+   */
+  async _todoistGet(path) {
+    if (this._restCmd) {
+      let res;
+      try {
+        res = await this._hass.callWS({
+          type: "call_service",
+          domain: "rest_command",
+          service: this._restCmd,
+          service_data: { path },
+          return_response: true,
+        });
+      } catch (err) {
+        const msg = err?.message || String(err);
+        if (/not found/i.test(msg) || err?.code === "not_found") {
+          throw new Error(`rest_command.${this._restCmd} not found (check configuration.yaml and restart Home Assistant)`);
+        }
+        throw new Error(`rest_command.${this._restCmd} failed: ${msg}`);
+      }
+      const r = res?.response ?? res;
+      if (r?.status === 401 || r?.status === 403) {
+        throw new Error(`Todoist rejected the token in rest_command.${this._restCmd} (secrets.yaml value must start with "Bearer ")`);
+      }
+      if (!r || r.status >= 400) throw new Error(`Todoist API error ${r?.status ?? "?"} via rest_command.${this._restCmd}`);
+      if (!r.content || typeof r.content !== "object") {
+        throw new Error(`rest_command.${this._restCmd} didn't return JSON (check its url)`);
+      }
+      return r.content;
+    }
+    const tok = String(this._config.todoist_token || "").trim();
+    const res = await fetch(`${TODOIST_API}/${path}`, {
+      headers: { Authorization: `Bearer ${tok}` },
+    });
+    if (res.status === 401 || res.status === 403) throw new Error("Todoist token was rejected");
+    if (!res.ok) throw new Error(`Todoist API error ${res.status}`);
+    return res.json();
   }
 
   /** Apply Todoist API metadata: drop tasks assigned to others, fill in priority/recurrence. */
@@ -859,7 +899,8 @@ const EDITOR_LABELS = {
   show_add_task: "Show “Add task” button",
   compact: "Compact rows",
   refresh_interval: "Refresh interval",
-  todoist_token: "Todoist API token (optional: hides tasks assigned to others, adds priority colors)",
+  todoist_rest_command: "rest_command name for Todoist (recommended: keeps the token on the server)",
+  todoist_token: "Todoist API token (simpler but visible in dashboard config)",
   hide_others_tasks: "Hide tasks assigned to others",
 };
 
@@ -889,6 +930,7 @@ const EDITOR_SCHEMA = [
     name: "refresh_interval",
     selector: { number: { min: 10, max: 3600, step: 5, mode: "box", unit_of_measurement: "s" } },
   },
+  { name: "todoist_rest_command", selector: { text: {} } },
   { name: "todoist_token", selector: { text: { type: "password" } } },
   { name: "hide_others_tasks", selector: { boolean: {} } },
 ];
@@ -954,6 +996,7 @@ class TodoistTodayCardEditor extends HTMLElement {
     if (!config.exclude_entities?.length) delete config.exclude_entities;
     if (!config.default_add_entity) delete config.default_add_entity;
     if (!config.todoist_token) delete config.todoist_token;
+    if (!config.todoist_rest_command) delete config.todoist_rest_command;
     // Drop keys equal to defaults to keep YAML tidy
     for (const k of Object.keys(DEFAULT_CONFIG)) {
       if (k === "title" || k === "entities") continue;

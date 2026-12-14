@@ -8,7 +8,7 @@ A Home Assistant Lovelace card that recreates Todoist's **Today** view. It shows
 - Checkboxes are colored by priority (P1 red, P2 orange, P3 blue, P4 gray), and completing a task fades it out immediately.
 - An inline **+ Add task** row creates tasks due today, with an optional time.
 - It works in light and dark themes and has a visual editor.
-- With an optional Todoist token, it hides tasks assigned to other people and shows real priority colors and recurrence icons.
+- With optional Todoist API access, it hides tasks assigned to other people and shows real priority colors and recurrence icons. The token can stay on the Home Assistant server.
 
 ## Requirements
 
@@ -47,7 +47,8 @@ show_add_task: true         # Show the inline "+ Add task" row
 default_add_entity: ""      # List that new tasks go to by default (defaults to Inbox)
 compact: false              # Tighter rows for dense dashboards
 refresh_interval: 60        # Seconds between background refreshes (min 10)
-todoist_token: ""           # Optional. See "Hiding tasks assigned to others" below
+todoist_rest_command: ""    # Optional, recommended. See "Hiding tasks assigned to others" below
+todoist_token: ""           # Optional alternative (token visible in dashboard config)
 hide_others_tasks: true     # With a token: hide tasks assigned to someone else
 ```
 
@@ -63,8 +64,9 @@ hide_others_tasks: true     # With a token: hide tasks assigned to someone else
 | `default_add_entity` | Inbox | List that the quick-add selects by default. |
 | `compact` | `false` | Use denser row padding. |
 | `refresh_interval` | `60` | Polling interval in seconds. |
-| `todoist_token` | none | Optional Todoist API token. Used only to read task details that Home Assistant doesn't pass through. |
-| `hide_others_tasks` | `true` | When a token is set, hide tasks assigned to another collaborator. |
+| `todoist_rest_command` | none | Name of a `rest_command` that calls the Todoist API, so the token stays on the server (recommended). Takes priority over `todoist_token`. |
+| `todoist_token` | none | Todoist API token used directly from the browser. Simpler, but visible in the dashboard config. |
+| `hide_others_tasks` | `true` | When Todoist API access is set up, hide tasks assigned to another collaborator. |
 
 ### Examples
 
@@ -85,29 +87,59 @@ exclude_entities:
   - todo.groceries
 ```
 
-## Hiding tasks assigned to others (optional token)
+## Hiding tasks assigned to others
 
-Home Assistant's Todoist integration doesn't pass through who a task is assigned to, or its priority or recurrence. In shared projects, the card therefore shows every task, including tasks assigned to other people. To fix that, give the card your Todoist API token:
-
-1. In Todoist, open **Settings → Integrations → Developer** and copy your **API token**.
-2. Add it to the card:
-
-   ```yaml
-   type: custom:todoist-today-card
-   todoist_token: 0123456789abcdef0123456789abcdef01234567
-   ```
-
-With a token, the card reads your task list directly from Todoist's API (`GET /api/v1/tasks`, read-only), on the same refresh interval. It then:
+Home Assistant's Todoist integration doesn't pass through who a task is assigned to, or its priority or recurrence. In shared projects, the card therefore shows every task, including tasks assigned to other people. To fix that, give the card read access to the Todoist API. It then:
 
 - hides tasks assigned to someone else (unassigned tasks and tasks assigned to you are still shown),
 - colors checkboxes by the task's real priority,
 - shows ↻ on recurring tasks.
 
-Completing, adding and rescheduling tasks still go through Home Assistant.
+Completing, adding and rescheduling tasks still go through Home Assistant. The card only reads from Todoist (`GET /api/v1/user` and `GET /api/v1/tasks`), on the same refresh interval as the card.
 
-> **Security note:** Lovelace stores card settings in plain text and doesn't support `!secret`. Anyone who can open this dashboard's editor or raw configuration can read the token, and the token gives full access to your Todoist account. Only use it on dashboards that people you trust can edit.
+First, get your token from Todoist: **Settings → Integrations → Developer → API token**. Then choose one of these two options.
 
-If the token is wrong or Todoist can't be reached, the card shows a small error and falls back to showing every task.
+### Option A: token stays on the server (recommended)
+
+Home Assistant makes the Todoist request itself, so the token never reaches the browser or the dashboard config.
+
+1. Add to `secrets.yaml` (include the word `Bearer` and the space after it):
+
+   ```yaml
+   todoist_bearer: "Bearer 0123456789abcdef0123456789abcdef01234567"
+   ```
+
+2. Add to `configuration.yaml`:
+
+   ```yaml
+   rest_command:
+     todoist_api:
+       url: "https://api.todoist.com/api/v1/{{ path }}"
+       method: get
+       headers:
+         Authorization: !secret todoist_bearer
+   ```
+
+3. Restart Home Assistant. Under **Developer tools → Actions**, `rest_command.todoist_api` should now appear.
+4. Point the card at it:
+
+   ```yaml
+   type: custom:todoist-today-card
+   todoist_rest_command: todoist_api
+   ```
+
+Anyone who can sign in to your Home Assistant could run this action and read your Todoist tasks. They can't see the token itself, and the action is GET-only, so it can't change anything in Todoist.
+
+### Option B: token in the card (quick)
+
+```yaml
+type: custom:todoist-today-card
+todoist_token: 0123456789abcdef0123456789abcdef01234567
+```
+
+> **Security note:** Lovelace stores card settings in plain text and doesn't support `!secret`. Anyone who can open this dashboard's editor or raw configuration can read the token, and the token gives full access to your Todoist account. Prefer Option A.
+
+If both are set, `todoist_rest_command` is used. If the Todoist lookup fails, the card shows a small error and falls back to showing every task.
 
 ## How it works
 
@@ -119,7 +151,7 @@ If the token is wrong or Todoist can't be reached, the card shows a small error 
 
 ## Known limitations
 
-Without `todoist_token`, the card is limited by what Home Assistant's `todo` API exposes:
+Without Todoist API access (`todoist_rest_command` or `todoist_token`), the card is limited by what Home Assistant's `todo` API exposes:
 
 - **Assignees:** tasks assigned to other people in shared projects are shown.
 - **Priority:** every task shows the gray P4 ring.
@@ -135,5 +167,7 @@ Always:
 - **"No Todoist lists found"**: check that the Todoist integration is set up and that its `todo.*` entities are enabled. If you aren't an admin, set `entities:` to a list of entity IDs.
 - **Non-Todoist lists such as the Shopping List appear**: registry lookup failed and the card fell back to every `todo.*` entity. Use `entities:` or `exclude_entities:`.
 - **"Couldn't load: todo.xyz"**: that list returned an error. Check **Settings → System → Logs** for Todoist errors.
-- **Other people's tasks still show:** set `todoist_token`. A task created in the last few seconds may show briefly before the next lookup.
+- **Other people's tasks still show:** set up Todoist API access (see above). A task created in the last few seconds may show briefly before the next lookup.
+- **"rest_command.todoist_api not found"**: the `rest_command` block isn't loaded. Check `configuration.yaml`, then restart Home Assistant (reloading YAML isn't enough the first time).
+- **"Todoist rejected the token in rest_command…"**: the value in `secrets.yaml` must be `"Bearer <token>"`, with the word Bearer, a space, then the token.
 - **Tasks land in the wrong project**: set `default_add_entity: todo.<your_inbox>`.
